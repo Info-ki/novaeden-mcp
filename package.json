@@ -1,0 +1,40 @@
+{
+  "name": "@novaeden/mcp-server",
+  "version": "0.1.0-alpha.0",
+  "private": true,
+  "description": "MCP server that lets AI coding assistants (Claude Code, Cursor, Cline) call the NovaEden game-generation API as tools",
+  "license": "MIT",
+  "author": "Ezequiel Alejandro Mora (https://github.com/ezequielmm)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Info-ki/novaeden-mcp.git"
+  },
+  "type": "module",
+  "bin": {
+    "novaeden-mcp": "dist/index.js"
+  },
+  "main": "dist/index.js",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsc --watch",
+    "type-check": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.4",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "typescript": "^5.7.3",
+    "vitest": "^2.1.8"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
