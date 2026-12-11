@@ -24,6 +24,19 @@ function getGatewayUrl(): string {
   );
 }
 
+// Error text reaches the MCP client: drop credentials and query from the URL.
+function displayUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    u.username = "";
+    u.password = "";
+    u.search = "";
+    return u.toString();
+  } catch {
+    return "the configured AGENT_GATEWAY_URL";
+  }
+}
+
 function getApiToken(): string | undefined {
   return process.env["NOVAEDEN_API_TOKEN"];
 }
@@ -61,7 +74,7 @@ async function request<T>(
     const msg = err instanceof Error ? err.message : String(err);
     throw new ToolExecutionError(
       "gateway_unreachable",
-      `Cannot reach NovaEden gateway at ${url}: ${msg}`,
+      `Cannot reach NovaEden gateway at ${displayUrl(url)}: ${msg}`,
     );
   }
 

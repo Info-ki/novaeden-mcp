@@ -85,7 +85,9 @@ The server reads its settings from environment variables only; it does not load 
 |---|---|---|
 | `AGENT_GATEWAY_URL` | `http://localhost:8000` | Base URL of the NovaEden API |
 | `NOVAEDEN_API_TOKEN` | _(unset)_ | Bearer token sent to the API. The NovaEden API rejects requests without a valid token |
-| `PORT` | `3000` | Listen port in HTTP mode |
+| `HOST` | `127.0.0.1` | Listen address in HTTP mode (also `--host=`) |
+| `PORT` | `3000` | Listen port in HTTP mode (also `--port=`) |
+| `MCP_HTTP_AUTH_TOKEN` | _(unset)_ | HTTP mode: when set, `/mcp` requires `Authorization: Bearer <token>`. Required to listen on a non-loopback address |
 
 ### Claude Code
 
@@ -124,10 +126,21 @@ For Cline, paste the same `mcpServers` block in its MCP server settings.
 
 HTTP mode serves `POST /mcp` (MCP Streamable HTTP, stateless: one server instance per request) and `GET /health` (liveness). Point your MCP client to `http://your-host:3000/mcp`.
 
+HTTP mode defaults are closed, because every call spends the server's API token:
+
+- It listens on `127.0.0.1` unless `HOST` / `--host=` says otherwise.
+- On loopback it only accepts loopback `Host` headers, which blocks DNS-rebinding requests from web pages.
+- Listening on any other address requires `MCP_HTTP_AUTH_TOKEN`; without it the server refuses to start.
+- Malformed JSON gets a `400` and bodies over 4 MB get a `413`; the server keeps running.
+
+```bash
+MCP_HTTP_AUTH_TOKEN=change-me node dist/index.js --transport=http --host=0.0.0.0 --port=3000
+```
+
 ## Authentication
 
 - **Toward the API:** the server sends `NOVAEDEN_API_TOKEN` as a Bearer token.
-- **Toward its own callers:** none. In stdio mode the server is a local subprocess of your assistant. In HTTP mode `/mcp` accepts any request, and every call uses the server's API token, so do not expose HTTP mode to an untrusted network without an authenticating reverse proxy in front.
+- **Toward its own callers:** in stdio mode none is needed: the server is a local subprocess of your assistant. In HTTP mode, set `MCP_HTTP_AUTH_TOKEN` and clients must send `Authorization: Bearer <token>`; without it, only loopback is allowed. Use HTTPS (for example, a reverse proxy) when the port leaves the machine.
 
 ## Test
 
@@ -142,6 +155,7 @@ Uses Vitest with mocked API calls; no network needed.
 ```
 src/
 ├── index.ts           stdio / http boot
+├── http.ts            Streamable HTTP server and its safety checks
 ├── server.ts          McpServer and tool registration
 ├── gateway-client.ts  fetch wrapper for the NovaEden API
 ├── types.ts           shared types and error codes

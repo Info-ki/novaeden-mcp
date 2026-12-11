@@ -94,6 +94,23 @@ describe("gatewayClient.generateProject", () => {
     );
   });
 
+  it("hides credentials and query from the gateway URL in errors", async () => {
+    process.env["AGENT_GATEWAY_URL"] = "http://user:pass@test-gateway:9999/?key=abc";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockRejectedValue(new Error("ECONNREFUSED")),
+    );
+
+    const { generateProject } = await import("../src/gateway-client.js");
+
+    const err = await generateProject({ prompt: "test", engine: "godot" }).catch(
+      (e: unknown) => e as ToolExecutionError,
+    );
+    expect(err.code).toBe("gateway_unreachable");
+    expect(err.message).toContain("http://test-gateway:9999/");
+    expect(err.message).not.toMatch(/user|pass|key=abc/);
+  });
+
   it("throws auth_failed on 401", async () => {
     vi.stubGlobal("fetch", makeFetchMock(401, { detail: "unauthorized" }, false));
 

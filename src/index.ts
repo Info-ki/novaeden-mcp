@@ -8,16 +8,14 @@
  *                      Cursor, Cline). The server is spawned as a subprocess;
  *                      stdin/stdout carry JSON-RPC frames.
  *
- *   http   — Streamable HTTP (MCP spec §4.2). Suitable for hosted/cloud
- *            deployments. Each POST /mcp request gets its own McpServer
- *            instance in stateless mode; sessions can be added by switching
- *            to stateful sessionIdGenerator mode.
+ *   http   — Streamable HTTP (MCP spec §4.2) for hosted deployments; see
+ *            src/http.ts for the endpoints and the safety defaults.
  *
  * Usage:
  *   node dist/index.js                          # stdio (default)
  *   node dist/index.js --transport=stdio        # explicit stdio
- *   node dist/index.js --transport=http         # HTTP on PORT (default 3000)
- *   node dist/index.js --transport=http --port=8080
+ *   node dist/index.js --transport=http         # HTTP on 127.0.0.1:PORT (default 3000)
+ *   node dist/index.js --transport=http --host=0.0.0.0 --port=8080   # needs MCP_HTTP_AUTH_TOKEN
  */
 
 import { createServer } from "./server.js";
@@ -25,8 +23,13 @@ import { SERVER_NAME, SERVER_VERSION } from "./server.js";
 
 // ---------- CLI arg parsing (no external deps) --------------------------------
 
-function parseArgs(argv: string[]): { transport: "stdio" | "http"; port: number } {
+function parseArgs(argv: string[]): {
+  transport: "stdio" | "http";
+  host: string;
+  port: number;
+} {
   let transport: "stdio" | "http" = "stdio";
+  let host = process.env["HOST"] || "127.0.0.1";
   let port = Number(process.env["PORT"] ?? 3000);
 
   for (const arg of argv.slice(2)) {
@@ -37,6 +40,8 @@ function parseArgs(argv: string[]): { transport: "stdio" | "http"; port: number 
         process.exit(1);
       }
       transport = val;
+    } else if (arg.startsWith("--host=")) {
+      host = arg.slice("--host=".length);
     } else if (arg.startsWith("--port=")) {
       port = parseInt(arg.slice("--port=".length), 10);
       if (isNaN(port)) {
@@ -46,7 +51,7 @@ function parseArgs(argv: string[]): { transport: "stdio" | "http"; port: number 
     }
   }
 
-  return { transport, port };
+  return { transport, host, port };
 }
 
 // ---------- stdio boot --------------------------------------------------------
@@ -69,62 +74,28 @@ async function bootStdio(): Promise<void> {
 
 // ---------- HTTP+Streamable boot ----------------------------------------------
 //
-// Design decisions:
-//   • Stateless mode (sessionIdGenerator: undefined) — easiest to scale
-//     horizontally; each request is fully self-contained.
-//   • One McpServer per request — the SDK's McpServer is not re-entrant
-//     across concurrent HTTP requests in stateful mode. Stateless + fresh
-//     instance per request is the safest pattern for MVP.
-//   • POST /mcp only — the Streamable HTTP transport handles both the
-//     regular JSON response and the SSE upgrade transparently.
-//   • GET /health — liveness probe for container orchestration.
+// Stateless Streamable HTTP: one McpServer per request (see src/http.ts).
 
-async function bootHttp(port: number): Promise<void> {
-  const http = await import("node:http");
-  const { StreamableHTTPServerTransport } = await import(
-    "@modelcontextprotocol/sdk/server/streamableHttp.js"
-  );
+async function bootHttp(host: string, port: number): Promise<void> {
+  // Lazy import: keeps HTTP code out of the stdio path entirely.
+  const { checkHttpOptions, createHttpServer } = await import("./http.js");
 
-  const httpServer = http.createServer(async (req, res) => {
-    // Liveness probe
-    if (req.method === "GET" && req.url === "/health") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, server: SERVER_NAME, version: SERVER_VERSION }));
-      return;
-    }
+  const opts = {
+    host,
+    port,
+    authToken: process.env["MCP_HTTP_AUTH_TOKEN"] || undefined,
+  };
+  const problem = checkHttpOptions(opts);
+  if (problem) {
+    process.stderr.write(`[${SERVER_NAME}] ${problem}\n`);
+    process.exit(1);
+  }
 
-    // MCP endpoint
-    if (req.url === "/mcp" || req.url === "/mcp/") {
-      // Stateless — no sessionIdGenerator → every request is independent.
-      const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: undefined,
-      });
-
-      const server = createServer();
-
-      // Wire cleanup: when transport closes, close the server too.
-      transport.onclose = () => {
-        server.close().catch(() => {/* ignore */});
-      };
-
-      // Read body for POST (required by StreamableHTTPServerTransport)
-      let body: unknown = undefined;
-      if (req.method === "POST") {
-        body = await readJsonBody(req);
-      }
-
-      await server.connect(transport);
-      await transport.handleRequest(req, res, body);
-      return;
-    }
-
-    res.writeHead(404, { "Content-Type": "text/plain" });
-    res.end("Not Found. Use POST /mcp for MCP or GET /health for liveness.\n");
-  });
-
-  httpServer.listen(port, () => {
+  const httpServer = createHttpServer(opts);
+  httpServer.listen(port, host, () => {
     process.stderr.write(
-      `[${SERVER_NAME}@${SERVER_VERSION}] HTTP transport listening on port ${port}. ` +
+      `[${SERVER_NAME}@${SERVER_VERSION}] HTTP transport listening on ${host}:${port}` +
+      `${opts.authToken ? " (bearer auth on)" : ""}. ` +
       `gateway=${process.env["AGENT_GATEWAY_URL"] ?? "http://localhost:8000 (default)"}\n`,
     );
   });
@@ -138,35 +109,13 @@ async function bootHttp(port: number): Promise<void> {
   process.on("SIGINT", shutdown);
 }
 
-// ---------- Body reader -------------------------------------------------------
-
-function readJsonBody(req: import("node:http").IncomingMessage): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    req.on("end", () => {
-      const raw = Buffer.concat(chunks).toString("utf-8");
-      if (!raw.trim()) {
-        resolve(undefined);
-        return;
-      }
-      try {
-        resolve(JSON.parse(raw));
-      } catch (err) {
-        reject(err);
-      }
-    });
-    req.on("error", reject);
-  });
-}
-
 // ---------- Main --------------------------------------------------------------
 
 async function main(): Promise<void> {
-  const { transport, port } = parseArgs(process.argv);
+  const { transport, host, port } = parseArgs(process.argv);
 
   if (transport === "http") {
-    await bootHttp(port);
+    await bootHttp(host, port);
   } else {
     await bootStdio();
   }
